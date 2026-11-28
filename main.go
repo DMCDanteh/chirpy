@@ -355,6 +355,58 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, r *http.Request) {
+	token, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		log.Printf("Failed getting Bearer Token: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	user, err := cfg.queries.GetUserFromRefreshToken(r.Context(), token)
+	if err != nil {
+		log.Printf("Failed obtaining user: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	accessToken, err := auth.MakeJWT(user.ID, cfg.jwtSecret, time.Hour)
+	if err != nil {
+		log.Printf("Failed obtaining access token: %v", err)
+		w.WriteHeader(500)
+		return
+	}
+	type response struct {
+		Token string `json:"token"`
+	}
+	resp := response{
+		Token: accessToken,
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		log.Printf("Failed marshalling json: %v", err)
+		w.WriteHeader(500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	w.Write(data)
+}
+
+func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, r *http.Request) {
+	token, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		log.Printf("Failed getting Bearer Token: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	err = cfg.queries.RevokeRefreshToken(r.Context(), token)
+	if err != nil {
+		log.Printf("Failed revoking token: %s", err)
+		w.WriteHeader(500)
+		return
+	}
+	w.WriteHeader(204)
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -391,5 +443,7 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", cfg.handlerGetAllChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", cfg.handleGetChirp)
 	mux.HandleFunc("POST /api/login", cfg.handlerLogin)
+	mux.HandleFunc("POST /api/refresh", cfg.handlerRefresh)
+	mux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
 	server.ListenAndServe()
 }
