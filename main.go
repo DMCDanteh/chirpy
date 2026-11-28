@@ -465,6 +465,45 @@ func (cfg *apiConfig) handlerUpdateUser(w http.ResponseWriter, r *http.Request) 
 	w.Write(data)
 }
 
+func (cfg *apiConfig) handlerDeleteChirp(w http.ResponseWriter, r *http.Request) {
+	token, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		log.Printf("Failed obtaining token: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
+	if err != nil {
+		log.Printf("Failed validating JWT: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	chirpID, err := uuid.Parse(r.PathValue("chirpID"))
+	if err != nil {
+		log.Printf("Failed obtaining Chirp ID: %v", err)
+		w.WriteHeader(404)
+		return
+	}
+	chirp, err := cfg.queries.GetChirp(r.Context(), chirpID)
+	if err != nil {
+		log.Printf("Failed getting Chirp: %v", err)
+		w.WriteHeader(404)
+		return
+	}
+	if userID != chirp.UserID {
+		log.Printf("Not authorized to delete chirp")
+		w.WriteHeader(403)
+		return
+	}
+	err = cfg.queries.DeleteChirp(r.Context(), chirpID)
+	if err != nil {
+		log.Printf("Failed deleting chirp: %v", err)
+		w.WriteHeader(500)
+		return
+	}
+	w.WriteHeader(204)
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -504,5 +543,6 @@ func main() {
 	mux.HandleFunc("POST /api/refresh", cfg.handlerRefresh)
 	mux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
 	mux.HandleFunc("PUT /api/users", cfg.handlerUpdateUser)
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", cfg.handlerDeleteChirp)
 	server.ListenAndServe()
 }
