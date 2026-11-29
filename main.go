@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ type apiConfig struct {
 	queries        *database.Queries
 	platform       string
 	jwtSecret      string
+	polkaKey       string
 }
 
 type User struct {
@@ -164,11 +166,35 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 }
 
 func (cfg *apiConfig) handlerGetAllChirps(w http.ResponseWriter, r *http.Request) {
-	chirps, err := cfg.queries.GetAllChirps(r.Context())
-	if err != nil {
-		log.Printf("Error getting chirps %s", err)
-		w.WriteHeader(500)
-		return
+	authorID := r.URL.Query().Get("author_id")
+	chirps := []database.Chirp{}
+	var err error
+	if authorID == "" {
+		chirps, err = cfg.queries.GetAllChirps(r.Context())
+		if err != nil {
+			log.Printf("Error getting chirps %s", err)
+			w.WriteHeader(500)
+			return
+		}
+	} else {
+		id, err := uuid.Parse(authorID)
+		if err != nil {
+			log.Printf("Failed obtaining authorID: %v", err)
+			w.WriteHeader(400)
+			return
+		}
+		chirps, err = cfg.queries.GetChirpsByAuthor(r.Context(), id)
+		if err != nil {
+			log.Printf("Failed obtaining Chirps by Author: %v", err)
+			w.WriteHeader(500)
+			return
+		}
+	}
+	sortOrder := r.URL.Query().Get("sort")
+	if sortOrder == "desc" {
+		sort.Slice(chirps, func(i, j int) bool {
+			return chirps[i].CreatedAt.After(chirps[j].CreatedAt)
+		})
 	}
 	resps := []Chirp{}
 	for _, chirp := range chirps {
@@ -515,6 +541,17 @@ func (cfg *apiConfig) handlerPolkaWebhook(w http.ResponseWriter, r *http.Request
 			UserID uuid.UUID `json:"user_id"`
 		} `json:"data"`
 	}
+	apiKey, err := auth.GetAPIKey(r.Header)
+	if err != nil {
+		log.Printf("Failed obtaining APIKey: %v", err)
+		w.WriteHeader(401)
+		return
+	}
+	if apiKey != cfg.polkaKey {
+		log.Printf("APIKey unauthorized")
+		w.WriteHeader(401)
+		return
+	}
 	params := parameters{}
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&params); err != nil {
@@ -527,7 +564,7 @@ func (cfg *apiConfig) handlerPolkaWebhook(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(204)
 		return
 	}
-	_, err := cfg.queries.UpgradeUserToChirpyRed(r.Context(), params.Data.UserID)
+	_, err = cfg.queries.UpgradeUserToChirpyRed(r.Context(), params.Data.UserID)
 	if err != nil {
 		log.Printf("Upgrading user to Chirpy Red failed: %v", err)
 		w.WriteHeader(404)
@@ -549,10 +586,12 @@ func main() {
 		log.Fatal("Error opening the database:", err)
 	}
 	dbQueries := database.New(db)
+	polkaKey := os.Getenv("POLKA_KEY")
 	cfg := apiConfig{
 		queries:   dbQueries,
 		platform:  platform,
 		jwtSecret: jwtSecret,
+		polkaKey:  polkaKey,
 	}
 	mux := http.NewServeMux()
 	server := http.Server{
